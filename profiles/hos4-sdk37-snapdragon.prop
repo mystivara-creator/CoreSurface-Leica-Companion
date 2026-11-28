@@ -1,0 +1,11 @@
+# CoreSurface Leica Companion Target Profile: HyperOS 4 / Android 17 / Snapdragon
+PROFILE_ID=hos4-sdk37-snapdragon
+PROFILE_LABEL=HyperOS 4 · Android 17 (SDK 37) · Snapdragon
+TARGET_HOS_MAJOR=4
+TARGET_SDK_MIN=37
+TARGET_SDK_MAX=37
+TARGET_ISP=snapdragon
+TARGET_HAL_MIN=FULL
+TARGET_CAM_DEST=system/product/priv-app/MiuiCamera
+TARGET_LUT_DEST=system/product/etc/camera
+RECOMMENDED_SOURCE=Xiaomi 17 / 17 Ultra HyperOS 4.0 (MiuiCamera 6.5.x+)

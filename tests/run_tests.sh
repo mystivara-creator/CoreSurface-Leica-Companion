@@ -1,0 +1,180 @@
+#!/bin/sh
+# CoreSurface Leica Companion - Host Unit Test Suite (Pure POSIX sh)
+# Verifies fail-closed Pre-Flight Compatibility Gates, Dynamic Lens Guard,
+# CoreSurface Bridge kill-switch integration, and clean-room ZIP builder.
+
+set -eu
+
+REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+TMP_BASE=$(mktemp -d)
+trap 'rm -rf "$TMP_BASE"' EXIT INT TERM
+
+PASS_COUNT=0
+FAIL_COUNT=0
+
+pass() {
+  printf '  [PASS] %s\n' "$1"
+  PASS_COUNT=$((PASS_COUNT + 1))
+}
+
+fail() {
+  printf '  [FAIL] %s\n' "$1" >&2
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+}
+
+assert_eq() {
+  if [ "$1" = "$2" ]; then
+    pass "$3"
+  else
+    fail "$3 (expected='$2', actual='$1')"
+  fi
+}
+
+assert_file_contains() {
+  if [ -r "$1" ] && grep -F -q -- "$2" "$1"; then
+    pass "$3"
+  else
+    fail "$3 (missing '$2' in $1)"
+  fi
+}
+
+assert_file_not_contains() {
+  if [ ! -r "$1" ] || ! grep -F -q -- "$2" "$1"; then
+    pass "$3"
+  else
+    fail "$3 (unexpected '$2' in $1)"
+  fi
+}
+
+setup_sb() {
+  SB="$TMP_BASE/$1"
+  SB_BIN="$SB/bin"
+  SB_MOD="$SB/mod"
+  SB_CS="$SB/cs_state"
+  SB_CLC="$SB/clc_state"
+  SB_PROPS_LOG="$SB/resetprop.calls"
+  mkdir -p "$SB_BIN" "$SB_MOD" "$SB_CS" "$SB_CLC"
+  : > "$SB_PROPS_LOG"
+
+  cp "$REPO_ROOT/module-template/customize.sh" \
+     "$REPO_ROOT/module-template/post-fs-data.sh" \
+     "$REPO_ROOT/module-template/service.sh" \
+     "$REPO_ROOT/module-template/uninstall.sh" "$SB_MOD/"
+  cp "$REPO_ROOT/profiles/$2.prop" "$SB_MOD/profile.prop"
+
+  cat > "$SB_BIN/resetprop" <<EOF
+#!/bin/sh
+if [ "\${1:-}" != "-n" ]; then
+  printf 'NON_PERSIST_VIOLATION:%s\n' "\$*" >> "$SB_PROPS_LOG"
+  exit 99
+fi
+printf '%s=%s\n' "\$2" "\$3" >> "$SB_PROPS_LOG"
+exit 0
+EOF
+  chmod +x "$SB_BIN/resetprop"
+}
+
+write_mock_getprop() {
+  _hos=$1; _sdk=$2; _plat=$3; _hw=$4
+  cat > "$SB_BIN/getprop" <<EOF
+#!/bin/sh
+case "\${1:-}" in
+  ro.mi.os.version.name) printf '%s\n' "$_hos" ;;
+  ro.build.version.sdk)  printf '%s\n' "$_sdk" ;;
+  ro.board.platform)     printf '%s\n' "$_plat" ;;
+  ro.hardware)           printf '%s\n' "$_hw" ;;
+  sys.boot_completed)    printf '1\n' ;;
+esac
+EOF
+  chmod +x "$SB_BIN/getprop"
+}
+
+printf '=== Test 1: Pre-Flight Compatibility Gate (Matching HOS3 SDK36 Snapdragon FULL) ===\n'
+setup_sb "t1_match" "hos3-sdk36-snapdragon"
+write_mock_getprop "OS3.0" "36" "garnet" "qcom"
+cat > "$SB_CS/camera_caps.prop" <<'EOF'
+CAM_HAL_LEVEL=FULL
+CAM_LEICA_SOURCE=none
+CAM_LENS_COUNT=3
+CAM_ISP=snapdragon
+EOF
+if PATH="$SB_BIN:$PATH" MODPATH="$SB_MOD" CORESURFACE_STATE_DIR="$SB_CS" CLC_SKIP_CACHE_CLEAN=1 sh "$SB_MOD/customize.sh" > "$SB/install.log" 2>&1; then
+  pass "Matching HOS3 SDK36 Snapdragon FULL device passes Pre-Flight Gate"
+else
+  fail "Matching HOS3 SDK36 Snapdragon FULL device should pass Pre-Flight Gate"
+fi
+assert_file_contains "$SB/install.log" "Pre-Flight PASS: HyperOS 3 | SDK 36 | ISP=snapdragon | HAL=FULL" "Installer prints exact Pre-Flight summary"
+
+printf '=== Test 2: Fail-Closed Abort on Wrong SoC ISP (MediaTek on Snapdragon Pack) ===\n'
+setup_sb "t2_wrong_isp" "hos3-sdk36-snapdragon"
+write_mock_getprop "OS3.0" "36" "mt6878" "mt6878"
+if PATH="$SB_BIN:$PATH" MODPATH="$SB_MOD" CORESURFACE_STATE_DIR="$SB_CS" CLC_SKIP_CACHE_CLEAN=1 sh "$SB_MOD/customize.sh" > "$SB/install.log" 2>&1; then
+  fail "MediaTek device MUST NOT install Snapdragon Leica Companion"
+else
+  pass "MediaTek device cleanly aborted on Snapdragon companion pack"
+fi
+assert_file_contains "$SB/install.log" "SoC ISP mismatch" "Abort reports clear SoC ISP mismatch reason"
+
+printf '=== Test 3: Fail-Closed Abort on Wrong Android SDK & HyperOS Major ===\n'
+setup_sb "t3_wrong_sdk" "hos3-sdk36-snapdragon"
+write_mock_getprop "OS3.0" "35" "garnet" "qcom"
+if PATH="$SB_BIN:$PATH" MODPATH="$SB_MOD" CORESURFACE_STATE_DIR="$SB_CS" CLC_SKIP_CACHE_CLEAN=1 sh "$SB_MOD/customize.sh" > "$SB/install.log" 2>&1; then
+  fail "SDK 35 device MUST NOT install SDK 36 companion"
+else
+  pass "SDK 35 device cleanly aborted on SDK 36 companion"
+fi
+assert_file_contains "$SB/install.log" "Android SDK mismatch" "Abort reports clear Android SDK mismatch"
+
+printf '=== Test 4: Fail-Closed Abort on LIMITED HAL & Native Leica Passthrough ===\n'
+setup_sb "t4a_limited_hal" "hos3-sdk36-snapdragon"
+write_mock_getprop "OS3.0" "36" "garnet" "qcom"
+printf 'CAM_HAL_LEVEL=LIMITED\nCAM_LEICA_SOURCE=none\n' > "$SB_CS/camera_caps.prop"
+if PATH="$SB_BIN:$PATH" MODPATH="$SB_MOD" CORESURFACE_STATE_DIR="$SB_CS" CLC_SKIP_CACHE_CLEAN=1 sh "$SB_MOD/customize.sh" > "$SB/install.log" 2>&1; then
+  fail "LIMITED HAL device MUST abort companion install"
+else
+  pass "LIMITED HAL device safely rejected by Pre-Flight Gate"
+fi
+assert_file_contains "$SB/install.log" "below required 'FULL'" "Abort explains HAL level requirement honestly"
+
+setup_sb "t4b_native_leica" "hos3-sdk36-snapdragon"
+write_mock_getprop "OS3.0" "36" "sun" "qcom"
+printf 'CAM_HAL_LEVEL=LEVEL_3\nCAM_LEICA_SOURCE=native\n' > "$SB_CS/camera_caps.prop"
+if PATH="$SB_BIN:$PATH" MODPATH="$SB_MOD" CORESURFACE_STATE_DIR="$SB_CS" CLC_SKIP_CACHE_CLEAN=1 sh "$SB_MOD/customize.sh" > "$SB/install.log" 2>&1; then
+  fail "Native Leica flagship MUST abort companion install to preserve factory Leica"
+else
+  pass "Native Leica flagship safely preserved (never overwritten)"
+fi
+assert_file_contains "$SB/install.log" "Factory Native Leica" "Abort explains Native Leica passthrough protection"
+
+printf '=== Test 5: Dynamic Lens Guard & CoreSurface Kill-Switch (post-fs-data.sh) ===\n'
+setup_sb "t5a_lens_guard" "hos3-sdk36-snapdragon"
+printf 'FEAT_LEICA_BRIDGE=1\n' > "$SB_CS/config.prop"
+printf 'CAM_HAL_LEVEL=FULL\nCAM_LEICA_SOURCE=companion\nCAM_LENS_COUNT=2\nCAM_ISP=snapdragon\n' > "$SB_CS/camera_caps.prop"
+PATH="$SB_BIN:$PATH" CORESURFACE_STATE_DIR="$SB_CS" CLC_STATE_DIR="$SB_CLC" sh "$SB_MOD/post-fs-data.sh"
+assert_file_contains "$SB_PROPS_LOG" "ro.miui.camera.leica=1" "Companion sets non-persistent ro.miui.camera.leica=1"
+assert_file_contains "$SB_PROPS_LOG" "persist.vendor.camera.aux.disable_periscope=true" "Dynamic Lens Guard disables periscope on 2-lens device"
+assert_file_not_contains "$SB_PROPS_LOG" "ro.product.mod_device=" "Companion NEVER spoofs global ro.product.mod_device"
+assert_file_not_contains "$SB_PROPS_LOG" "NON_PERSIST_VIOLATION" "Every prop strictly uses resetprop -n"
+assert_file_contains "$SB_CLC/guard.state" "LENS_GUARD=limited_aux_2_sensors" "Guard state records 2-sensor Dynamic Lens Guard"
+
+setup_sb "t5b_kill_switch" "hos3-sdk36-snapdragon"
+printf 'FEAT_LEICA_BRIDGE=0\n' > "$SB_CS/config.prop"
+printf 'CAM_HAL_LEVEL=FULL\nCAM_LEICA_SOURCE=companion\nCAM_LENS_COUNT=3\n' > "$SB_CS/camera_caps.prop"
+PATH="$SB_BIN:$PATH" CORESURFACE_STATE_DIR="$SB_CS" CLC_STATE_DIR="$SB_CLC" sh "$SB_MOD/post-fs-data.sh"
+assert_eq "$(wc -l < "$SB_PROPS_LOG" | tr -d ' ')" "0" "CoreSurface FEAT_LEICA_BRIDGE=0 pauses companion with 0 props applied"
+assert_file_contains "$SB_CLC/guard.state" "GUARD_STATUS=paused_by_coresurface_bridge" "Guard state records CoreSurface bridge pause"
+
+printf '=== Test 6: Clean-Room Companion Builder (Smoke Build & Flash-Readiness) ===\n'
+sh "$REPO_ROOT/scripts/build_companion.sh" --profile hos3-sdk36-snapdragon --smoke-test --version v1.0.0 >/dev/null
+_zip="$REPO_ROOT/dist/CoreSurface-Leica-Companion-hos3-sdk36-snapdragon-v1.0.0-smoke.zip"
+_list=$(unzip -Z1 "$_zip")
+printf '%s\n' "$_list" > "$TMP_BASE/zip_list.txt"
+assert_file_contains "$TMP_BASE/zip_list.txt" "module.prop" "Built companion ZIP contains module.prop"
+assert_file_contains "$TMP_BASE/zip_list.txt" "profile.prop" "Built companion ZIP contains profile.prop"
+assert_file_contains "$TMP_BASE/zip_list.txt" "customize.sh" "Built companion ZIP contains fail-closed customize.sh"
+assert_file_contains "$TMP_BASE/zip_list.txt" "post-fs-data.sh" "Built companion ZIP contains Dynamic Lens Guard post-fs-data.sh"
+assert_file_contains "$TMP_BASE/zip_list.txt" "system/product/priv-app/MiuiCamera/MiuiCamera.apk" "Built companion ZIP stages MiuiCamera.apk at target path"
+rm -f "$_zip" "${_zip}.sha256"
+
+printf '\nResults: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

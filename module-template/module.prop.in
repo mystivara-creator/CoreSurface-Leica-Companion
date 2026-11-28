@@ -1,0 +1,6 @@
+id=coresurface_leica_companion
+name=CoreSurface Leica Companion (@PROFILE_ID@)
+version=@VERSION@
+versionCode=@VERSION_CODE@
+author=Mystivara
+description=Guarded Track 2 Leica Camera Companion for CoreSurface v1.4.0+ (@PROFILE_LABEL@) — fail-closed SDK/SoC/HAL pre-flight gate, Dynamic Lens Guard, and 0 KB Crash Watchdog integration.

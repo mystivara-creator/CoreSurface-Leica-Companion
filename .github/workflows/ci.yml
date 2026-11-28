@@ -1,0 +1,38 @@
+name: CoreSurface Leica Companion CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: ShellCheck, Unit Tests & Smoke Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint all POSIX shell scripts
+        run: |
+          shellcheck -s sh -x \
+            module-template/customize.sh \
+            module-template/post-fs-data.sh \
+            module-template/service.sh \
+            module-template/uninstall.sh \
+            scripts/build_companion.sh \
+            tests/run_tests.sh
+
+      - name: Run host unit tests
+        run: sh tests/run_tests.sh
+
+      - name: Smoke-test companion builder across all profiles
+        run: |
+          for p in hos3-sdk36-snapdragon hos3-sdk36-mediatek hos2-sdk35-snapdragon hos4-sdk37-snapdragon; do
+            sh scripts/build_companion.sh --profile "$p" --smoke-test --version v1.0.0
+          done
+          (cd dist && sha256sum -c ./*.sha256)

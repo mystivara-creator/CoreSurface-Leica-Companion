@@ -1,0 +1,10 @@
+dist/
+build/
+payloads/
+*.apk
+*.so
+*.bin
+*.cube
+*.zip
+*.sha256
+.DS_Store

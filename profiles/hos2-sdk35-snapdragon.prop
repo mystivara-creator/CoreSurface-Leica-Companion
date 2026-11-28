@@ -1,0 +1,11 @@
+# CoreSurface Leica Companion Target Profile: HyperOS 2 / Android 15 / Snapdragon
+PROFILE_ID=hos2-sdk35-snapdragon
+PROFILE_LABEL=HyperOS 2 · Android 15 (SDK 35) · Snapdragon
+TARGET_HOS_MAJOR=2
+TARGET_SDK_MIN=35
+TARGET_SDK_MAX=35
+TARGET_ISP=snapdragon
+TARGET_HAL_MIN=FULL
+TARGET_CAM_DEST=system/product/priv-app/MiuiCamera
+TARGET_LUT_DEST=system/product/etc/camera
+RECOMMENDED_SOURCE=Xiaomi 14 / 14 Ultra / 15 HyperOS 2.0 (MiuiCamera 5.3.x / 6.0.x)
