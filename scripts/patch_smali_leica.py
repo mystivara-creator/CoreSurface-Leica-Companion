@@ -16,13 +16,14 @@ with ZERO hardcoded obfuscated class or method names):
        isPortraitStyleSlideNeeded, isSupportCvLens, isCinemasterSupported).
     b) Semantic DataItemFeature String-Anchor Resolver:
        Identifies the DataItemFeature class dynamically (the class holding a field of type
-       `Common`), then resolves:
-       - "NoMadrid" master Leica gate (unlocks Leica Shutter Sounds, Leica Filters & Guide)
-       - "LCC" Leica Co-Engineered / Custom Watermark gate (full mode)
+       `Common`), then resolves the "NoMadrid" master Leica gate (unlocks Leica Shutter
+       Sounds, Leica Filters, Pro Presets & Guide). Explicitly avoids `"LCC"` (stripped
+       special-edition `lc.CompatThemeLC` class that causes `ComponentThemeCompat` NPE).
     c) Semantic Watermark Caller-Anchor Resolver (full mode):
-       - ExternalWatermarkProcess -> 1-hop Common boolean (Leica external watermark & fonts)
        - AIWaterModuleEntry->support()Z -> 1-hop Common boolean (AI Watermark mode)
        - WmReminderPreference -> direct Common boolean gates (Watermark V2 settings)
+       Explicitly avoids `ExternalWatermarkProcess` (flagship MIVI parallel save daemon
+       absent on mid-range ROMs, which corrupts saved JPEGs).
     d) Direct Unobfuscated Fallback:
        Preserves full compatibility with older unobfuscated MiuiCamera builds.
   Stage 2 — Inheritance Graph + Surgical Patch:
@@ -520,7 +521,6 @@ def main() -> int:
     field_holders = {}  # field_type_cls -> set(holder_cls)
     jacoco_raw = []  # (tcls, tmeth, tkey)
     direct_candidate_paths = []
-    ext_wm_paths = []
     ai_wm_entry_paths = []
     wm_reminder_paths = []
     toast_candidate_paths = []
@@ -551,8 +551,6 @@ def main() -> int:
             direct_candidate_paths.append(path)
 
         if args.mode == "full" and not is_iface:
-            if "ExternalWatermarkProcess" in text:
-                ext_wm_paths.append(path)
             if cls_name.endswith("/AIWaterModuleEntry;"):
                 ai_wm_entry_paths.append(path)
             if cls_name.endswith("/WmReminderPreference;"):
@@ -618,7 +616,8 @@ def main() -> int:
             discovered_common.setdefault(tcls, set()).add(tmeth)
             discovered_keys.append({"key": tkey, "class": tcls, "method": tmeth + "()Z"})
 
-    # Stage 1B: Semantic string anchors inside DataItemFeature ("NoMadrid" master Leica & "LCC")
+    # Stage 1B: Semantic string anchor inside DataItemFeature ("NoMadrid" master Leica gate)
+    # Note: Explicitly NEVER patch "LCC" (loads stripped lc.CompatThemeLC -> ComponentThemeCompat NPE)
     for dif_cls, mmap in dif_methods.items():
         for wname, (_, wbody) in mmap.items():
             joined = "\n".join(wbody)
@@ -642,44 +641,10 @@ def main() -> int:
                             "method": c_meth + "()Z",
                         }
                     )
-            if args.mode == "full" and '"LCC"' in joined and "Ljava/lang/String;->equals" in joined:
-                discovered_wrappers.setdefault(dif_cls, set()).add(wname)
-                discovered_keys.append(
-                    {
-                        "key": "isSupportLeicaCoEngineered(LCC)",
-                        "class": dif_cls,
-                        "method": wname + "()Z",
-                    }
-                )
 
     # Stage 1C: Semantic Watermark caller anchors (full mode)
+    # Note: Explicitly NEVER patch ExternalWatermarkProcess (flagship MIVI parallel save daemon -> corrupts JPEGs)
     if args.mode == "full" and common_bases:
-        # ExternalWatermarkProcess -> DataItemFeature->()Z -> Common->()Z
-        for path in ext_wm_paths:
-            with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
-                txt = fh.read()
-            for _, _, _, _, body in parse_methods(txt):
-                if not any("ExternalWatermarkProcess" in ln for ln in body):
-                    continue
-                for ln in body:
-                    inv = INVOKE_BOOL_RE.match(ln)
-                    if inv and inv.group("cls") in dif_methods:
-                        wname = inv.group("meth")
-                        if wname in dif_methods[inv.group("cls")]:
-                            unwrapped = extract_single_common_bool_call(
-                                dif_methods[inv.group("cls")][wname][1], common_bases
-                            )
-                            if unwrapped:
-                                c_cls, c_meth = unwrapped
-                                discovered_common.setdefault(c_cls, set()).add(c_meth)
-                                discovered_keys.append(
-                                    {
-                                        "key": "isSupportExternalLeicaWatermark",
-                                        "class": c_cls,
-                                        "method": c_meth + "()Z",
-                                    }
-                                )
-
         # AIWaterModuleEntry->support()Z -> DataItemFeature->()Z -> Common->()Z
         for path in ai_wm_entry_paths:
             with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:

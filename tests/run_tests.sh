@@ -646,9 +646,9 @@ EOF
 python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$V3_ROOT" --mode core --keep-rd-toast --dry-run --manifest "$TMP_BASE/v3_keep.json" >/dev/null
 assert_file_contains "$TMP_BASE/v3_keep.json" '"toasts_suppressed_count": 0' "--keep-rd-toast preserves R&D toast untouched"
 assert_file_contains "$TMP_BASE/v3_keep.json" '"key": "isSupportLeicaMaster(NoMadrid)"' "Core mode discovers NoMadrid master Leica gate"
-assert_file_not_contains "$TMP_BASE/v3_keep.json" '"key": "isSupportLeicaCoEngineered(LCC)"' "Core mode excludes full-only LCC watermark gate"
+assert_file_not_contains "$TMP_BASE/v3_keep.json" '"method": "H()Z"' "Regression guard: LCC theme gate H()Z is NEVER patched in core mode"
 
-# 10b: Full mode patches all 12 methods + suppresses 0x7f140af8 R&D toast cleanly
+# 10b: Full mode patches all 10 safe methods + suppresses 0x7f140af8 R&D toast cleanly while skipping unsafe LCC & ExternalWatermarkProcess
 python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$V3_ROOT" --mode full --manifest "$TMP_BASE/v3_full.json" >/dev/null
 assert_file_contains "$TMP_BASE/v3_full.json" '"0x7f140af8"' "Pure-Python resources.arsc parser resolves 0x7f140af8 R&D toast ID"
 assert_file_contains "$TMP_BASE/v3_full.json" '"toasts_suppressed_count": 1' "Full mode suppresses R&D permission toast call"
@@ -656,12 +656,13 @@ assert_file_contains "$V3_ROOT/smali/com/android/camera/ActivityBase\$c.smali" "
 assert_file_not_contains "$V3_ROOT/smali/com/android/camera/ActivityBase\$c.smali" "LA/g4;->c" "Original R&D toast call removed from ActivityBase\$c"
 assert_file_contains "$TMP_BASE/v3_full.json" '"key": "!isSupportThemeCV (via LG7/b;->D0()Z)"' "1-hop wrapper unwrapping resolves !isSupportThemeCV -> V4()Z"
 assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportLeicaMaster(NoMadrid->Common)"' "NoMadrid anchor resolves Common->v2()Z"
-assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportLeicaCoEngineered(LCC)"' "LCC anchor resolves DataItemFeature->H()Z"
-assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportExternalLeicaWatermark"' "ExternalWatermarkProcess anchor resolves Common->K7()Z"
+assert_file_not_contains "$TMP_BASE/v3_full.json" '"method": "H()Z"' "Regression guard: LCC gate H()Z is NEVER patched (prevents ComponentThemeCompat NPE)"
+assert_file_not_contains "$TMP_BASE/v3_full.json" '"method": "K7()Z"' "Regression guard: ExternalWatermarkProcess K7()Z is NEVER patched (prevents corrupted JPEG save)"
+assert_file_contains "$V3_ROOT/smali_classes4/G7/b.smali" 'const-string v1, "LCC"' "LG7/b;->H()Z body remains strictly untouched"
 assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportAIWatermark"' "AIWaterModuleEntry anchor resolves Common->X6()Z"
 assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportWmSettingV2"' "WmReminderPreference anchor resolves Common->h6()Z & n()Z"
 assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isPortraitStyleSlideNeeded"' "Dynamic @JacocoIgnore resolves isPortraitStyleSlideNeeded -> a3()Z"
-assert_file_contains "$TMP_BASE/v3_full.json" '"patched_count": 12' "Full mode patches 8 Common + 2 Kunzite subclass + 2 DataItemFeature wrapper methods = 12"
+assert_file_contains "$TMP_BASE/v3_full.json" '"patched_count": 10' "Full mode patches 7 safe Common + 2 Kunzite subclass + 1 NoMadrid wrapper = 10"
 
 printf '\nResults: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
