@@ -65,6 +65,8 @@ sh scripts/self_patch_leica.sh \
 ```
 
 > **Honest Android 16 Note (Path A):** Because `classes*.dex` is modified, APK signature changes — Android 16 `PackageManager` requires signature verification bypass (e.g., CorePatch / patched `services.jar`) to load a self-patched system priv-app.
+>
+> **Honest ISP Note:** On mid-range Snapdragon HALs (e.g., `SM6475` / `kunzite`), Leica GPU Filters (*Leica VIV, NAT, BW NAT, BW HC, Sepia, Blue*), Leica Shutter Sounds, Leica Theme UI, Watermark V2 preferences, and Pro Mode work natively in `MiuiCamera`, while the top-right `LEICA AUTH` / `LEICA VIBR` ISP toggle depends on factory flagship CamX/MIVI ISP pipeline nodes (which are not modified or spoofed by this clean-room framework).
 
 ### Path B — Package an Unmodified Flagship Leica `MiuiCamera.apk` (Original Xiaomi Platform Signature)
 ```sh
