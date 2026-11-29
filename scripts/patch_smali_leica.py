@@ -27,7 +27,6 @@ import sys
 CORE_JACOCO_KEYS = {
     "isSupportCvType",
     "isSupportThemeCV",
-    "supportAIWatermark",
 }
 
 FULL_EXTRA_JACOCO_KEYS = {
@@ -283,11 +282,20 @@ def main() -> int:
         if not is_iface and any(dm in text for dm in direct_methods):
             direct_candidate_paths.append(path)
 
-    # Pass 2: Expand each discovered base feature class to include all device subclasses (e.g. Kunzite)
+    # Pass 2: Scope strictly to Common base class(es) with device subclasses (avoids accidental UI helper patches)
+    subclass_families = {
+        base_cls: resolve_subclasses({base_cls}, super_map)
+        for base_cls in discovered_map
+    }
+    has_device_hierarchy = any(len(fam) > 1 for fam in subclass_families.values())
+    if has_device_hierarchy:
+        allowed_bases = {cls for cls, fam in subclass_families.items() if len(fam) > 1}
+        discovered_map = {k: v for k, v in discovered_map.items() if k in allowed_bases}
+        discovered_keys = [dk for dk in discovered_keys if dk["class"] in allowed_bases]
+
     path_to_methods = {}
     for base_cls, meths in discovered_map.items():
-        family = resolve_subclasses({base_cls}, super_map)
-        for cls_name in family:
+        for cls_name in subclass_families[base_cls]:
             p = class_to_path.get(cls_name)
             if p:
                 path_to_methods.setdefault(p, set()).update(meths)

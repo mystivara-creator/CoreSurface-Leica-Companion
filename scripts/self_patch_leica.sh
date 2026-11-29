@@ -10,6 +10,7 @@ set -eu
 REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 PROFILE_NAME=""
 APK_PATH=""
+DECODED_DIR_ARG=""
 FROM_DEVICE="0"
 PATCH_MODE="full"
 VERSION="v1.0.0"
@@ -18,13 +19,14 @@ DRY_RUN="0"
 
 usage() {
   cat >&2 <<EOF
-Usage: $0 --profile <profile_id> (--from-device | --apk <MiuiCamera.apk>) [options]
+Usage: $0 --profile <profile_id> (--from-device | --apk <MiuiCamera.apk> | --decoded-dir <dir>) [options]
 
 Options:
   --profile <id>       Target profile in profiles/ (e.g., hos3-sdk36-snapdragon)
   --from-device        Pull stock /product/priv-app/MiuiCamera/MiuiCamera.apk via su
   --apk <path>         Path to stock MiuiCamera.apk pulled from your device
-  --mode <core|full>   core = Leica Authentic/Vibrant + LUTs | full = + Master-Lens (default: full)
+  --decoded-dir <dir>  Reuse an already apktool-decoded directory (skips apktool d -r)
+  --mode <core|full>   core = Leica Authentic/Vibrant + LUTs | full = + Video Master Filter (default: full)
   --version <vX.Y.Z>   Companion package version (default: v1.0.0)
   --version-code <N>   Numeric versionCode (default: 100)
   --dry-run            Decode & audit matched Leica methods without building a ZIP
@@ -36,6 +38,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --profile)      PROFILE_NAME=${2:-}; shift 2 ;;
     --apk)          APK_PATH=${2:-}; shift 2 ;;
+    --decoded-dir)  DECODED_DIR_ARG=${2:-}; shift 2 ;;
     --from-device)  FROM_DEVICE="1"; shift ;;
     --mode)         PATCH_MODE=${2:-}; shift 2 ;;
     --version)      VERSION=${2:-}; shift 2 ;;
@@ -63,36 +66,50 @@ done
 WORK_DIR=$(mktemp -d)
 trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
 
-if [ "$FROM_DEVICE" = "1" ]; then
-  if ! command -v su >/dev/null 2>&1; then
-    printf 'ERROR: --from-device requires su (root) in Termux.\n' >&2
-    exit 1
-  fi
-  _dev_apk=$(su -c 'pm path com.android.camera' 2>/dev/null | head -n 1 | sed 's/^package://' | tr -d '\r')
-  if [ -z "$_dev_apk" ]; then
-    printf 'ERROR: Unable to locate com.android.camera APK on device.\n' >&2
-    exit 1
-  fi
-  APK_PATH="$WORK_DIR/stock_MiuiCamera.apk"
-  printf -- '- Pulling stock MiuiCamera from %s...\n' "$_dev_apk"
-  su -c "cat '$_dev_apk'" > "$APK_PATH"
-fi
-
-if [ -z "$APK_PATH" ] || [ ! -r "$APK_PATH" ]; then
-  printf 'ERROR: Valid --apk <path> or --from-device is required.\n' >&2
-  exit 1
-fi
-
-# Honest pre-check: verify whether Leica watermark assets are present in this stock APK
-if unzip -l "$APK_PATH" 2>/dev/null | grep -q 'assets/watermarks/leica/'; then
-  printf -- '- Verified: stock APK contains native assets/watermarks/leica/ bundle.\n'
-else
-  printf '! Note: assets/watermarks/leica/ not detected in this APK; Leica LUT/filters may still work if vendor LUTs exist.\n'
-fi
-
 DECODE_DIR="$WORK_DIR/decoded"
-printf -- '- Disassembling dex -> smali (apktool d -r, preserving 100%% stock resources)...\n'
-apktool d -r -f -o "$DECODE_DIR" "$APK_PATH"
+
+if [ -n "$DECODED_DIR_ARG" ]; then
+  if [ ! -d "$DECODED_DIR_ARG" ] || [ ! -f "$DECODED_DIR_ARG/apktool.yml" ]; then
+    printf 'ERROR: --decoded-dir must be a valid apktool decoded directory (missing apktool.yml): %s\n' "$DECODED_DIR_ARG" >&2
+    exit 1
+  fi
+  printf -- '- Reusing pre-decoded directory %s (copying into temp workspace to keep source clean)...\n' "$DECODED_DIR_ARG"
+  mkdir -p "$DECODE_DIR"
+  cp -a "$DECODED_DIR_ARG/." "$DECODE_DIR/"
+  if [ -d "$DECODE_DIR/assets/watermarks/leica" ]; then
+    printf -- '- Verified: decoded APK contains native assets/watermarks/leica/ bundle.\n'
+  fi
+else
+  if [ "$FROM_DEVICE" = "1" ]; then
+    if ! command -v su >/dev/null 2>&1; then
+      printf 'ERROR: --from-device requires su (root) in Termux.\n' >&2
+      exit 1
+    fi
+    _dev_apk=$(su -c 'pm path com.android.camera' 2>/dev/null | head -n 1 | sed 's/^package://' | tr -d '\r')
+    if [ -z "$_dev_apk" ]; then
+      printf 'ERROR: Unable to locate com.android.camera APK on device.\n' >&2
+      exit 1
+    fi
+    APK_PATH="$WORK_DIR/stock_MiuiCamera.apk"
+    printf -- '- Pulling stock MiuiCamera from %s...\n' "$_dev_apk"
+    su -c "cat '$_dev_apk'" > "$APK_PATH"
+  fi
+
+  if [ -z "$APK_PATH" ] || [ ! -r "$APK_PATH" ]; then
+    printf 'ERROR: Valid --apk <path>, --from-device, or --decoded-dir <dir> is required.\n' >&2
+    exit 1
+  fi
+
+  # Honest pre-check: verify whether Leica watermark assets are present in this stock APK
+  if unzip -l "$APK_PATH" 2>/dev/null | grep -q 'assets/watermarks/leica/'; then
+    printf -- '- Verified: stock APK contains native assets/watermarks/leica/ bundle.\n'
+  else
+    printf '! Note: assets/watermarks/leica/ not detected in this APK; Leica LUT/filters may still work if vendor LUTs exist.\n'
+  fi
+
+  printf -- '- Disassembling dex -> smali (apktool d -r, preserving 100%% stock resources)...\n'
+  apktool d -r -f -o "$DECODE_DIR" "$APK_PATH"
+fi
 
 MANIFEST_JSON="$WORK_DIR/patch_manifest.json"
 if [ "$DRY_RUN" = "1" ]; then
