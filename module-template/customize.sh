@@ -134,7 +134,7 @@ else
   _clc_print "! Note: CoreSurface v1.4.0+ state not found at ${_clc_cs_state}. Install CoreSurface v1.4.0+ for 0 KB Crash Watchdog protection."
 fi
 
-if [ "$_cam_leica" = "native" ]; then
+if [ "$_cam_leica" = "native" ] && [ ! -d "/data/adb/modules/coresurface_leica_companion" ]; then
   _clc_abort "Factory Native Leica camera detected on this device. Companion Pack is unnecessary and blocked to preserve stock Leica."
 fi
 
