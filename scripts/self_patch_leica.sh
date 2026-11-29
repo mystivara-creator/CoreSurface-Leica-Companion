@@ -125,32 +125,38 @@ printf -- '- Rebuilding self-patched MiuiCamera.apk...\n'
 apktool b -o "$REBUILT_APK" "$DECODE_DIR"
 
 FINAL_APK="$REBUILT_APK"
-if command -v zipalign >/dev/null 2>&1; then
-  ALIGNED_APK="$WORK_DIR/MiuiCamera_aligned.apk"
-  zipalign -f -p 4 "$REBUILT_APK" "$ALIGNED_APK"
-  FINAL_APK="$ALIGNED_APK"
-fi
+ALIGNED_APK="$WORK_DIR/MiuiCamera_aligned.apk"
 
-# Sign the rebuilt APK (apksigner > jarsigner fallback)
-if command -v apksigner >/dev/null 2>&1; then
+# Sign & 16 KB page-align the rebuilt APK (critical for Android 16 extractNativeLibs="false" .so dlopen)
+# - apksigner (v2/v3): align FIRST, then apksigner
+# - jarsigner (v1):    jarsigner FIRST, then align (jarsigner rewrites ZIP offsets)
+if command -v apksigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1; then
+  printf -- '- Aligning .so (16 KB, uncompressed) & resources.arsc (4 B, uncompressed)...\n'
+  python3 "$REPO_ROOT/scripts/align_apk.py" "$FINAL_APK" "$ALIGNED_APK"
+  FINAL_APK="$ALIGNED_APK"
+
   KS_PATH="$WORK_DIR/debug.keystore"
-  if command -v keytool >/dev/null 2>&1; then
-    keytool -genkeypair -v -keystore "$KS_PATH" -storepass android -keypass android \
-      -alias coresurface -keyalg RSA -keysize 2048 -validity 10000 \
-      -dname "CN=CoreSurface,O=Mystivara,C=ID" >/dev/null 2>&1
-    SIGNED_APK="$WORK_DIR/MiuiCamera_signed.apk"
-    apksigner sign --ks "$KS_PATH" --ks-pass pass:android --key-pass pass:android \
-      --out "$SIGNED_APK" "$FINAL_APK"
-    FINAL_APK="$SIGNED_APK"
-  fi
+  keytool -genkeypair -v -keystore "$KS_PATH" -storepass android -keypass android \
+    -alias coresurface -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=CoreSurface,O=Mystivara,C=ID" >/dev/null 2>&1
+  SIGNED_APK="$WORK_DIR/MiuiCamera_signed.apk"
+  apksigner sign --ks "$KS_PATH" --ks-pass pass:android --key-pass pass:android \
+    --out "$SIGNED_APK" "$FINAL_APK"
+  FINAL_APK="$SIGNED_APK"
 elif command -v jarsigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1; then
   KS_PATH="$WORK_DIR/debug.keystore"
   keytool -genkeypair -v -keystore "$KS_PATH" -storepass android -keypass android \
     -alias coresurface -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=CoreSurface,O=Mystivara,C=ID" >/dev/null 2>&1
   jarsigner -keystore "$KS_PATH" -storepass android -keypass android "$FINAL_APK" coresurface >/dev/null 2>&1
+  printf -- '- Aligning .so (16 KB, uncompressed) & resources.arsc (4 B, uncompressed)...\n'
+  python3 "$REPO_ROOT/scripts/align_apk.py" "$FINAL_APK" "$ALIGNED_APK"
+  FINAL_APK="$ALIGNED_APK"
 else
   printf '! Warning: neither apksigner nor jarsigner found; APK left unsigned (requires CorePatch / signature bypass).\n'
+  printf -- '- Aligning .so (16 KB, uncompressed) & resources.arsc (4 B, uncompressed)...\n'
+  python3 "$REPO_ROOT/scripts/align_apk.py" "$FINAL_APK" "$ALIGNED_APK"
+  FINAL_APK="$ALIGNED_APK"
 fi
 
 printf -- '- Packaging guarded CoreSurface Leica Companion ZIP...\n'

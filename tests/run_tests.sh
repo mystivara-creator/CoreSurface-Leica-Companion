@@ -326,5 +326,29 @@ assert_file_contains "$TMP_BASE/obf.json" '"patched_count": 3' "Patches base Obf
 assert_file_contains "$OBF_ROOT/smali/dev/ObfKunzite.smali" "const/4 v0, 0x1" "Device subclass ObfKunzite->Q3()Z patched to return true"
 assert_file_contains "$OBF_ROOT/smali/dev/ObfCommon.smali" "const/4 v0, 0x1" "Base class ObfCommon->Q3()Z and Z9()Z patched to return true"
 
+printf '=== Test 9: Pure-Python Android 16 (16 KB) APK Aligner (extractNativeLibs=false) ===\n'
+python3 - "$TMP_BASE/unaligned.apk" "$TMP_BASE/aligned.apk" "$REPO_ROOT/scripts/align_apk.py" <<'PYEOF'
+import struct, subprocess, sys, zipfile
+src, dst, script = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(src, "w", compression=zipfile.ZIP_DEFLATED) as z:
+    z.writestr("AndroidManifest.xml", b"manifest-bytes-123")
+    z.writestr("resources.arsc", b"ARSC" + b"\x00" * 120)
+    z.writestr("lib/arm64-v8a/libmievent.so", b"\x7fELF" + b"\x01" * 2048)
+    z.writestr("classes.dex", b"dex\n039\x00" + b"\x02" * 512)
+
+subprocess.run([sys.executable, script, src, dst], check=True)
+
+with zipfile.ZipFile(dst, "r") as z, open(dst, "rb") as raw:
+    for name, expected_align in [("lib/arm64-v8a/libmievent.so", 16384), ("resources.arsc", 4)]:
+        info = z.getinfo(name)
+        assert info.compress_type == zipfile.ZIP_STORED, f"{name} must be ZIP_STORED"
+        raw.seek(info.header_offset)
+        hdr = raw.read(30)
+        fn_len, ex_len = struct.unpack("<HH", hdr[26:30])
+        data_offset = info.header_offset + 30 + fn_len + ex_len
+        assert data_offset % expected_align == 0, f"{name} offset {data_offset} not {expected_align}-aligned"
+PYEOF
+pass "APK aligner stores lib/arm64-v8a/libmievent.so uncompressed & 16384-byte aligned and resources.arsc 4-byte aligned"
+
 printf '\nResults: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
