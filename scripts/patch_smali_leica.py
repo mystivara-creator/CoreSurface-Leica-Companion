@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """
-CoreSurface Leica Companion — Surgical Smali Self-Patcher (Jalur A)
+CoreSurface Leica Companion — Surgical Smali Self-Patcher v2 (Jalur A)
 Clean-room, fail-closed smali patcher for a user's OWN stock HyperOS MiuiCamera.apk.
 
-Rules:
-  - Patches ONLY exact zero-argument boolean feature-gate methods (`()Z`) verified on
-    HyperOS 2/3/4 MiuiCamera (e.g., isSupportCvType, supportCvType, isLeicaFilter,
-    isSupportCvLens, isSupportCvLensModeSession, isSupportVideoMasterFilter).
-  - NEVER touches abstract, native, interface, or parameterized methods.
-  - Supports --mode core (Leica Authentic/Vibrant + LUTs + Watermark) and
-    --mode full (+ Leica Master-Lens & Video Master Filter).
-  - Fails closed (non-zero exit) if zero target methods are matched.
+Two-Stage Automatic Resolution (works on R8 + Unicode-obfuscated HyperOS 2/3/4 APKs):
+  Stage 1 — Dynamic @JacocoIgnore Anchor Discovery:
+    Locates methods annotated with `@JacocoIgnore(key = "<feature>")` (e.g.,
+    isSupportCvType, isSupportThemeCV, isSupportCvLens, isSupportVideoMasterFilter)
+    and inspects their `iget-object ... -> invoke-virtual {vN}, <FeatureClass>-><method>()Z`
+    calls to automatically resolve the exact obfuscated `com.mi.device.Common` class
+    and method names for THIS specific APK build (zero hardcoded obfuscated names!).
+  Stage 2 — Inheritance Graph + Surgical Patch:
+    Resolves `<FeatureClass>` AND all device subclasses (e.g. Kunzite, Garnet, etc.)
+    extending it, and patches ONLY the resolved zero-arg boolean `()Z` methods
+    (never touching abstract, native, interface, or parameterized methods).
+  Fallback:
+    Also supports direct unobfuscated zero-arg boolean methods on older builds.
 """
 
 import argparse
@@ -19,41 +24,148 @@ import os
 import re
 import sys
 
-CORE_METHODS = {
+CORE_JACOCO_KEYS = {
+    "isSupportCvType",
+    "isSupportThemeCV",
+    "supportAIWatermark",
+}
+
+FULL_EXTRA_JACOCO_KEYS = {
+    "isSupportCvLens",
+    "isSupportCvLensModeSession",
+    "isSupportVideoMasterFilter",
+    "isCinemasterSupported",
+}
+
+DIRECT_CORE_METHODS = {
     "isSupportCvType",
     "supportCvType",
-    "isLeicaFilter",
+    "isSupportThemeCV",
     "isSupportLeicaWatermark",
     "isSupportCvWatermark",
 }
 
-FULL_EXTRA_METHODS = {
+DIRECT_FULL_EXTRA_METHODS = {
     "isSupportCvLens",
     "isSupportCvLensModeSession",
     "isSupportVideoMasterFilter",
 }
 
-METHOD_START_RE = re.compile(
-    r"^(\s*\.method\s+)(?P<mods>[^(\n]+?)\s+(?P<name>[A-Za-z0-9_$]+)\(\)Z\s*$"
+CLASS_HEADER_RE = re.compile(r"^\s*\.class\s+(?P<mods>.+?)\s+(?P<cls>L[^;\s]+;)\s*$")
+SUPER_HEADER_RE = re.compile(r"^\s*\.super\s+(?P<super>L[^;\s]+;)\s*$")
+METHOD_START_ANY_RE = re.compile(
+    r"^(\s*\.method\s+)(?P<mods>[^(\n]+?)\s+(?P<name>[^(\s]+)\((?P<params>[^)]*)\)(?P<ret>\S+)\s*$"
 )
 METHOD_END_RE = re.compile(r"^\s*\.end\s+method\s*$")
-CLASS_HEADER_RE = re.compile(r"^\s*\.class\s+(?P<mods>.+?)\s+(?P<cls>L[^;]+;)\s*$")
+JACOCO_KEY_RE = re.compile(r'^\s*key\s*=\s*"(?P<key>[^"]+)"\s*$')
+IGET_FEATURE_RE = re.compile(
+    r"^\s*iget-object\s+(?P<reg>[vp]\d+),\s*[vp]\d+,\s*L[^;]+;->[^:]+:(?P<cls>L[^;\s]+;)\s*$"
+)
+INVOKE_BOOL_RE = re.compile(
+    r"^\s*invoke-(?:virtual|interface)\s+\{(?P<reg>[vp]\d+)\},\s*(?P<cls>L[^;\s]+;)->(?P<meth>[^(\s]+)\(\)Z\s*$"
+)
+
+# Framework/Android classes that must NEVER be treated as Xiaomi device feature classes
+IGNORED_CLASS_PREFIXES = (
+    "Landroid/",
+    "Landroidx/",
+    "Ljava/",
+    "Ljavax/",
+    "Lkotlin/",
+    "Lkotlinx/",
+    "Lmiuix/",
+    "Lcom/android/camera/data/",
+)
 
 
-def patch_smali_text(text: str, targets: set):
-    lines = text.splitlines(keepends=True)
+def is_candidate_feature_class(cls_desc: str) -> bool:
+    for pref in IGNORED_CLASS_PREFIXES:
+        if cls_desc.startswith(pref):
+            return False
+    return True
+
+
+def iter_smali_files(root_dir: str):
+    for dirpath, dirnames, filenames in os.walk(root_dir):
+        if os.path.abspath(dirpath) == os.path.abspath(root_dir):
+            smali_dirs = [d for d in dirnames if d == "smali" or d.startswith("smali_")]
+            if smali_dirs:
+                dirnames[:] = sorted(smali_dirs)
+        for fn in sorted(filenames):
+            if fn.endswith(".smali"):
+                yield os.path.join(dirpath, fn)
+
+
+def parse_class_meta(text: str):
+    cls_name = ""
+    super_name = ""
     is_interface = False
-    class_name = "unknown"
-
-    for line in lines[:20]:
+    for line in text.splitlines()[:25]:
         m = CLASS_HEADER_RE.match(line)
         if m:
-            class_name = m.group("cls")
-            mods = m.group("mods").split()
-            if "interface" in mods:
+            cls_name = m.group("cls")
+            if "interface" in m.group("mods").split():
                 is_interface = True
-            break
+            continue
+        ms = SUPER_HEADER_RE.match(line)
+        if ms:
+            super_name = ms.group("super")
+            if cls_name:
+                break
+    return cls_name, super_name, is_interface
 
+
+def discover_jacoco_targets(text: str, jacoco_keys: set):
+    """Find (feature_class, method_name, jacoco_key) pairs inside @JacocoIgnore-annotated methods."""
+    found = []
+    lines = text.splitlines()
+    n = len(lines)
+    i = 0
+    while i < n:
+        if lines[i].lstrip().startswith(".method "):
+            end_idx = i + 1
+            matched_key = None
+            in_jacoco = False
+            while end_idx < n and not METHOD_END_RE.match(lines[end_idx]):
+                s = lines[end_idx]
+                if "JacocoIgnore;" in s:
+                    in_jacoco = True
+                elif in_jacoco:
+                    if ".end annotation" in s:
+                        in_jacoco = False
+                    else:
+                        km = JACOCO_KEY_RE.match(s)
+                        if km and km.group("key") in jacoco_keys:
+                            matched_key = km.group("key")
+                end_idx += 1
+
+            if matched_key:
+                # Track register -> class from iget-object and look for invoke-virtual {reg}, cls->meth()Z
+                reg_cls = {}
+                for body_line in lines[i + 1 : end_idx]:
+                    ig = IGET_FEATURE_RE.match(body_line)
+                    if ig:
+                        reg_cls[ig.group("reg")] = ig.group("cls")
+                        continue
+                    inv = INVOKE_BOOL_RE.match(body_line)
+                    if inv:
+                        tcls = inv.group("cls")
+                        tmeth = inv.group("meth")
+                        treg = inv.group("reg")
+                        if is_candidate_feature_class(tcls) and (
+                            reg_cls.get(treg) == tcls or "/" not in tcls
+                        ):
+                            found.append((tcls, tmeth, matched_key))
+                            break
+            i = end_idx + 1
+        else:
+            i += 1
+    return found
+
+
+def patch_smali_methods(text: str, target_methods: set):
+    lines = text.splitlines(keepends=True)
+    cls_name, _, is_interface = parse_class_meta(text)
     if is_interface:
         return text, []
 
@@ -64,15 +176,14 @@ def patch_smali_text(text: str, targets: set):
 
     while i < n:
         line = lines[i]
-        m = METHOD_START_RE.match(line)
-        if m and m.group("name") in targets:
+        m = METHOD_START_ANY_RE.match(line)
+        if m and m.group("params") == "" and m.group("ret") == "Z" and m.group("name") in target_methods:
             mods = set(m.group("mods").split())
             if "abstract" in mods or "native" in mods:
                 out.append(line)
                 i += 1
                 continue
 
-            # Find matching .end method
             end_idx = None
             j = i + 1
             while j < n:
@@ -86,7 +197,6 @@ def patch_smali_text(text: str, targets: set):
                 i += 1
                 continue
 
-            # Emit clean minimal boolean true implementation
             out.append(line)
             out.append("    .locals 1\n")
             out.append("\n")
@@ -96,7 +206,7 @@ def patch_smali_text(text: str, targets: set):
             out.append(lines[end_idx])
 
             patched.append({
-                "class": class_name,
+                "class": cls_name or "unknown",
                 "method": m.group("name") + "()Z",
             })
             i = end_idx + 1
@@ -108,28 +218,29 @@ def patch_smali_text(text: str, targets: set):
     return "".join(out), patched
 
 
-def iter_smali_files(root_dir: str):
-    for dirpath, dirnames, filenames in os.walk(root_dir):
-        # Only walk smali* directories when pointing at an apktool root
-        if os.path.abspath(dirpath) == os.path.abspath(root_dir):
-            smali_dirs = [d for d in dirnames if d == "smali" or d.startswith("smali_")]
-            if smali_dirs:
-                dirnames[:] = sorted(smali_dirs)
-        for fn in sorted(filenames):
-            if fn.endswith(".smali"):
-                yield os.path.join(dirpath, fn)
+def resolve_subclasses(base_classes: set, super_map: dict) -> set:
+    """Return base_classes plus all transitive subclasses from super_map (cls -> super)."""
+    resolved = set(base_classes)
+    changed = True
+    while changed:
+        changed = False
+        for cls_name, sup_name in super_map.items():
+            if sup_name in resolved and cls_name not in resolved:
+                resolved.add(cls_name)
+                changed = True
+    return resolved
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Surgical clean-room Leica smali self-patcher for stock HyperOS MiuiCamera."
+        description="Surgical clean-room Leica smali self-patcher v2 (Dynamic @JacocoIgnore Resolver)."
     )
     parser.add_argument("smali_root", help="Decoded apktool directory or smali root directory")
     parser.add_argument(
         "--mode",
         choices=["core", "full"],
         default="full",
-        help="core = Leica Authentic/Vibrant + LUTs/Watermark | full = core + Master-Lens + Video Master Filter",
+        help="core = Leica Authentic/Vibrant + ThemeCV + Watermark | full = core + Master-Lens + Video Master Filter",
     )
     parser.add_argument("--dry-run", action="store_true", help="Inspect matches without modifying files")
     parser.add_argument("--manifest", default="", help="Optional JSON output path for audit manifest")
@@ -139,24 +250,61 @@ def main() -> int:
         print(f"ERROR: Directory not found: {args.smali_root}", file=sys.stderr)
         return 1
 
-    targets = set(CORE_METHODS)
+    jacoco_keys = set(CORE_JACOCO_KEYS)
+    direct_methods = set(DIRECT_CORE_METHODS)
     if args.mode == "full":
-        targets |= FULL_EXTRA_METHODS
+        jacoco_keys |= FULL_EXTRA_JACOCO_KEYS
+        direct_methods |= DIRECT_FULL_EXTRA_METHODS
 
-    all_patched = []
+    # Pass 1: Index class hierarchy + discover @JacocoIgnore feature targets + direct fallback files
+    class_to_path = {}
+    super_map = {}
+    discovered_map = {}  # base_cls -> set(method_names)
+    discovered_keys = []
+    direct_candidate_paths = []
     files_scanned = 0
-    files_modified = 0
 
     for path in iter_smali_files(args.smali_root):
         files_scanned += 1
         with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+            text = fh.read()
+
+        cls_name, super_name, is_iface = parse_class_meta(text)
+        if cls_name:
+            class_to_path[cls_name] = path
+            if super_name:
+                super_map[cls_name] = super_name
+
+        if "JacocoIgnore;" in text and any(k in text for k in jacoco_keys):
+            for tcls, tmeth, tkey in discover_jacoco_targets(text, jacoco_keys):
+                discovered_map.setdefault(tcls, set()).add(tmeth)
+                discovered_keys.append({"key": tkey, "class": tcls, "method": tmeth + "()Z"})
+
+        if not is_iface and any(dm in text for dm in direct_methods):
+            direct_candidate_paths.append(path)
+
+    # Pass 2: Expand each discovered base feature class to include all device subclasses (e.g. Kunzite)
+    path_to_methods = {}
+    for base_cls, meths in discovered_map.items():
+        family = resolve_subclasses({base_cls}, super_map)
+        for cls_name in family:
+            p = class_to_path.get(cls_name)
+            if p:
+                path_to_methods.setdefault(p, set()).update(meths)
+
+    # Include direct unobfuscated method matches (for older/unobfuscated ROMs)
+    for p in direct_candidate_paths:
+        path_to_methods.setdefault(p, set()).update(direct_methods)
+
+    # Pass 3: Apply surgical patches
+    all_patched = []
+    files_modified = 0
+
+    for path in sorted(path_to_methods.keys()):
+        target_meths = path_to_methods[path]
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
             orig = fh.read()
-
-        # Fast pre-filter before running line parser
-        if not any(t in orig for t in targets):
-            continue
-
-        updated, matched = patch_smali_text(orig, targets)
+        updated, matched = patch_smali_methods(orig, target_meths)
         if matched:
             rel = os.path.relpath(path, args.smali_root)
             for item in matched:
@@ -167,11 +315,21 @@ def main() -> int:
                     fh.write(updated)
                 files_modified += 1
 
+    # Deduplicate discovered_keys for clean reporting
+    seen_dk = set()
+    unique_dk = []
+    for item in discovered_keys:
+        sig = (item["key"], item["class"], item["method"])
+        if sig not in seen_dk:
+            seen_dk.add(sig)
+            unique_dk.append(item)
+
     summary = {
         "mode": args.mode,
         "dry_run": args.dry_run,
         "files_scanned": files_scanned,
         "files_modified": files_modified,
+        "jacoco_resolved": unique_dk,
         "patched_count": len(all_patched),
         "patched": all_patched,
     }
@@ -179,14 +337,19 @@ def main() -> int:
     if args.manifest:
         os.makedirs(os.path.dirname(os.path.abspath(args.manifest)), exist_ok=True)
         with open(args.manifest, "w", encoding="utf-8") as mf:
-            json.dump(summary, mf, indent=2)
+            json.dump(summary, mf, indent=2, ensure_ascii=False)
 
     print(
-        f"Smali Self-Patcher ({args.mode}{', dry-run' if args.dry_run else ''}): "
-        f"scanned={files_scanned}, patched={len(all_patched)} method(s) in {len({p['file'] for p in all_patched})} file(s)."
+        f"Smali Self-Patcher v2 ({args.mode}{', dry-run' if args.dry_run else ''}): "
+        f"scanned={files_scanned}, jacoco_gates={len(unique_dk)}, "
+        f"patched={len(all_patched)} method(s) in {len({p['file'] for p in all_patched})} file(s)."
     )
-    for item in all_patched:
+    for dk in unique_dk:
+        print(f"  [Jacoco] {dk['key']} -> {dk['class']}->{dk['method']}")
+    for item in all_patched[:30]:
         print(f"  + {item['class']}->{item['method']} ({item['file']})")
+    if len(all_patched) > 30:
+        print(f"  ... and {len(all_patched) - 30} more device subclass override(s).")
 
     if len(all_patched) == 0:
         print(

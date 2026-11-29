@@ -195,7 +195,7 @@ cat > "$SM_ROOT/smali/com/mi/config/DataItemFeature.smali" <<'EOF'
     return v0
 .end method
 
-.method public isLeicaFilter()Z
+.method public isSupportThemeCV()Z
     .locals 1
     const/4 v0, 0x0
     return v0
@@ -254,6 +254,77 @@ if python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$EMPTY_SM" --mode full >/d
 else
   pass "Smali patcher fails closed (exit 1) when 0 target methods match"
 fi
+
+printf '=== Test 8: Dynamic @JacocoIgnore Resolver on R8/Unicode-Obfuscated HyperOS 3 MiuiCamera ===\n'
+OBF_ROOT="$TMP_BASE/obf_smali"
+mkdir -p "$OBF_ROOT/smali/com/android/camera/data/data" "$OBF_ROOT/smali/dev"
+cat > "$OBF_ROOT/smali/com/android/camera/data/data/h.smali" <<'EOF'
+.class public Lcom/android/camera/data/data/h;
+.super Ljava/lang/Object;
+
+.method public static o()I
+    .locals 2
+    .annotation build Lcom/android/camera/jacoco/JacocoIgnore;
+        ignore = false
+        key = "isSupportCvType"
+        type = 0x0
+    .end annotation
+
+    sget-object v0, LG7/b$b;->a:LG7/b;
+    iget-object v0, v0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {v0}, Ldev/ObfCommon;->Q3()Z
+    move-result v0
+    return v0
+.end method
+
+.method public static t()Z
+    .locals 2
+    .annotation build Lcom/android/camera/jacoco/JacocoIgnore;
+        ignore = false
+        key = "isSupportThemeCV"
+        type = 0x0
+    .end annotation
+
+    sget-object v0, LG7/b$b;->a:LG7/b;
+    iget-object v0, v0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {v0}, Ldev/ObfCommon;->Z9()Z
+    move-result v0
+    return v0
+.end method
+EOF
+cat > "$OBF_ROOT/smali/dev/ObfCommon.smali" <<'EOF'
+.class public Ldev/ObfCommon;
+.super Ljava/lang/Object;
+
+.method public Q3()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public Z9()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+EOF
+cat > "$OBF_ROOT/smali/dev/ObfKunzite.smali" <<'EOF'
+.class public Ldev/ObfKunzite;
+.super Ldev/ObfCommon;
+
+.method public Q3()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+EOF
+
+python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$OBF_ROOT" --mode core --manifest "$TMP_BASE/obf.json" >/dev/null
+assert_file_contains "$TMP_BASE/obf.json" '"key": "isSupportCvType"' "Dynamic resolver discovers isSupportCvType @JacocoIgnore gate"
+assert_file_contains "$TMP_BASE/obf.json" '"key": "isSupportThemeCV"' "Dynamic resolver discovers isSupportThemeCV @JacocoIgnore gate"
+assert_file_contains "$TMP_BASE/obf.json" '"patched_count": 3' "Patches base ObfCommon (Q3, Z9) AND subclass ObfKunzite (Q3) = 3 methods"
+assert_file_contains "$OBF_ROOT/smali/dev/ObfKunzite.smali" "const/4 v0, 0x1" "Device subclass ObfKunzite->Q3()Z patched to return true"
+assert_file_contains "$OBF_ROOT/smali/dev/ObfCommon.smali" "const/4 v0, 0x1" "Base class ObfCommon->Q3()Z and Z9()Z patched to return true"
 
 printf '\nResults: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
