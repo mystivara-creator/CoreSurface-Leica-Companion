@@ -1,0 +1,149 @@
+#!/bin/sh
+# CoreSurface Leica Companion - Jalur A: Automated Stock MiuiCamera Self-Patcher (POSIX sh)
+# Extracts (or reads) the user's OWN stock MiuiCamera.apk, decodes ONLY dex -> smali
+# (`apktool d -r`, preserving 100% stock resources & Leica assets), applies surgical
+# boolean feature-gate patches via scripts/patch_smali_leica.py, rebuilds & signs,
+# and builds a guarded CoreSurface-Leica-Companion flashable ZIP.
+
+set -eu
+
+REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+PROFILE_NAME=""
+APK_PATH=""
+FROM_DEVICE="0"
+PATCH_MODE="full"
+VERSION="v1.0.0"
+VERSION_CODE="100"
+DRY_RUN="0"
+
+usage() {
+  cat >&2 <<EOF
+Usage: $0 --profile <profile_id> (--from-device | --apk <MiuiCamera.apk>) [options]
+
+Options:
+  --profile <id>       Target profile in profiles/ (e.g., hos3-sdk36-snapdragon)
+  --from-device        Pull stock /product/priv-app/MiuiCamera/MiuiCamera.apk via su
+  --apk <path>         Path to stock MiuiCamera.apk pulled from your device
+  --mode <core|full>   core = Leica Authentic/Vibrant + LUTs | full = + Master-Lens (default: full)
+  --version <vX.Y.Z>   Companion package version (default: v1.0.0)
+  --version-code <N>   Numeric versionCode (default: 100)
+  --dry-run            Decode & audit matched Leica methods without building a ZIP
+EOF
+  exit 1
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --profile)      PROFILE_NAME=${2:-}; shift 2 ;;
+    --apk)          APK_PATH=${2:-}; shift 2 ;;
+    --from-device)  FROM_DEVICE="1"; shift ;;
+    --mode)         PATCH_MODE=${2:-}; shift 2 ;;
+    --version)      VERSION=${2:-}; shift 2 ;;
+    --version-code) VERSION_CODE=${2:-}; shift 2 ;;
+    --dry-run)      DRY_RUN="1"; shift ;;
+    -h|--help)      usage ;;
+    *) printf 'Unknown argument: %s\n' "$1" >&2; usage ;;
+  esac
+done
+
+[ -n "$PROFILE_NAME" ] || usage
+case "$PATCH_MODE" in
+  core|full) ;;
+  *) printf 'ERROR: Invalid --mode "%s" (expected core|full)\n' "$PATCH_MODE" >&2; exit 1 ;;
+esac
+
+for _tool in python3 unzip zip apktool; do
+  if ! command -v "$_tool" >/dev/null 2>&1; then
+    printf 'ERROR: Required tool missing: %s\n' "$_tool" >&2
+    printf 'Tip (Termux): pkg install python zip unzip openjdk-17 && install apktool\n' >&2
+    exit 1
+  fi
+done
+
+WORK_DIR=$(mktemp -d)
+trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
+
+if [ "$FROM_DEVICE" = "1" ]; then
+  if ! command -v su >/dev/null 2>&1; then
+    printf 'ERROR: --from-device requires su (root) in Termux.\n' >&2
+    exit 1
+  fi
+  _dev_apk=$(su -c 'pm path com.android.camera' 2>/dev/null | head -n 1 | sed 's/^package://' | tr -d '\r')
+  if [ -z "$_dev_apk" ]; then
+    printf 'ERROR: Unable to locate com.android.camera APK on device.\n' >&2
+    exit 1
+  fi
+  APK_PATH="$WORK_DIR/stock_MiuiCamera.apk"
+  printf -- '- Pulling stock MiuiCamera from %s...\n' "$_dev_apk"
+  su -c "cat '$_dev_apk'" > "$APK_PATH"
+fi
+
+if [ -z "$APK_PATH" ] || [ ! -r "$APK_PATH" ]; then
+  printf 'ERROR: Valid --apk <path> or --from-device is required.\n' >&2
+  exit 1
+fi
+
+# Honest pre-check: verify whether Leica watermark assets are present in this stock APK
+if unzip -l "$APK_PATH" 2>/dev/null | grep -q 'assets/watermarks/leica/'; then
+  printf -- '- Verified: stock APK contains native assets/watermarks/leica/ bundle.\n'
+else
+  printf '! Note: assets/watermarks/leica/ not detected in this APK; Leica LUT/filters may still work if vendor LUTs exist.\n'
+fi
+
+DECODE_DIR="$WORK_DIR/decoded"
+printf -- '- Disassembling dex -> smali (apktool d -r, preserving 100%% stock resources)...\n'
+apktool d -r -f -o "$DECODE_DIR" "$APK_PATH"
+
+MANIFEST_JSON="$WORK_DIR/patch_manifest.json"
+if [ "$DRY_RUN" = "1" ]; then
+  python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --dry-run --manifest "$MANIFEST_JSON"
+  printf -- '- Dry-run completed cleanly (0 files modified, no ZIP built).\n'
+  exit 0
+fi
+
+python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --manifest "$MANIFEST_JSON"
+
+REBUILT_APK="$WORK_DIR/MiuiCamera_rebuilt.apk"
+printf -- '- Rebuilding self-patched MiuiCamera.apk...\n'
+apktool b -o "$REBUILT_APK" "$DECODE_DIR"
+
+FINAL_APK="$REBUILT_APK"
+if command -v zipalign >/dev/null 2>&1; then
+  ALIGNED_APK="$WORK_DIR/MiuiCamera_aligned.apk"
+  zipalign -f -p 4 "$REBUILT_APK" "$ALIGNED_APK"
+  FINAL_APK="$ALIGNED_APK"
+fi
+
+# Sign the rebuilt APK (apksigner > jarsigner fallback)
+if command -v apksigner >/dev/null 2>&1; then
+  KS_PATH="$WORK_DIR/debug.keystore"
+  if command -v keytool >/dev/null 2>&1; then
+    keytool -genkeypair -v -keystore "$KS_PATH" -storepass android -keypass android \
+      -alias coresurface -keyalg RSA -keysize 2048 -validity 10000 \
+      -dname "CN=CoreSurface,O=Mystivara,C=ID" >/dev/null 2>&1
+    SIGNED_APK="$WORK_DIR/MiuiCamera_signed.apk"
+    apksigner sign --ks "$KS_PATH" --ks-pass pass:android --key-pass pass:android \
+      --out "$SIGNED_APK" "$FINAL_APK"
+    FINAL_APK="$SIGNED_APK"
+  fi
+elif command -v jarsigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1; then
+  KS_PATH="$WORK_DIR/debug.keystore"
+  keytool -genkeypair -v -keystore "$KS_PATH" -storepass android -keypass android \
+    -alias coresurface -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=CoreSurface,O=Mystivara,C=ID" >/dev/null 2>&1
+  jarsigner -keystore "$KS_PATH" -storepass android -keypass android "$FINAL_APK" coresurface >/dev/null 2>&1
+else
+  printf '! Warning: neither apksigner nor jarsigner found; APK left unsigned (requires CorePatch / signature bypass).\n'
+fi
+
+printf -- '- Packaging guarded CoreSurface Leica Companion ZIP...\n'
+sh "$REPO_ROOT/scripts/build_companion.sh" \
+  --profile "$PROFILE_NAME" \
+  --apk "$FINAL_APK" \
+  --version "$VERSION" \
+  --version-code "$VERSION_CODE"
+
+printf '\n=== Honest Android 16 / HyperOS 3 Note ===\n'
+printf 'Because classes*.dex was self-patched, Android PackageManager requires signature\n'
+printf 'verification bypass (e.g., CorePatch / patched services.jar) to load this priv-app.\n'
+printf 'CoreSurface v1.4.1 0 KB Crash Watchdog will auto-revert automatically if crashes >= 2x.\n'

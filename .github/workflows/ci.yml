@@ -25,7 +25,11 @@ jobs:
             module-template/service.sh \
             module-template/uninstall.sh \
             scripts/build_companion.sh \
+            scripts/self_patch_leica.sh \
             tests/run_tests.sh
+
+      - name: Validate Python smali self-patcher syntax
+        run: python3 -m py_compile scripts/patch_smali_leica.py
 
       - name: Run host unit tests
         run: sh tests/run_tests.sh

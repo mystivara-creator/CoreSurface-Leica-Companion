@@ -36,8 +36,31 @@ Supported built-in target profiles (`sh scripts/build_companion.sh --list-profil
 
 ---
 
-## Step 2 — Build a Guarded Companion ZIP Locally
+## Step 2 — Choose Your Build Path
 
+### Path A (Recommended for HyperOS 3 Unified ROMs) — Self-Patch Your Own Stock `MiuiCamera.apk`
+Many HyperOS 3 Snapdragon devices (e.g., `kunzite`, `MiuiCamera 6.4.x`) **already ship** all 9 Leica 3D LUTs in `/vendor/etc/camera` and `assets/watermarks/leica/*` + Leica shutter sounds inside their stock `MiuiCamera.apk` — only gated by unobfuscated boolean methods (`isSupportCvType`, `supportCvType`, `isLeicaFilter`, `isSupportCvLens`).
+
+Self-patching your **own** stock APK guarantees **100% sensor & HAL match**:
+
+```sh
+# 1. Preview matched Leica methods (dry-run, modifies nothing)
+sh scripts/self_patch_leica.sh \
+  --profile hos3-sdk36-snapdragon \
+  --from-device \
+  --dry-run
+
+# 2. Build guarded Companion ZIP from your own stock MiuiCamera.apk
+sh scripts/self_patch_leica.sh \
+  --profile hos3-sdk36-snapdragon \
+  --from-device \
+  --mode full \
+  --version v1.0.0
+```
+
+> **Honest Android 16 Note (Path A):** Because `classes*.dex` is modified, APK signature changes — Android 16 `PackageManager` requires signature verification bypass (e.g., CorePatch / patched `services.jar`) to load a self-patched system priv-app.
+
+### Path B — Package an Unmodified Flagship Leica `MiuiCamera.apk` (Original Xiaomi Platform Signature)
 ```sh
 sh scripts/build_companion.sh \
   --profile hos3-sdk36-snapdragon \
@@ -47,13 +70,14 @@ sh scripts/build_companion.sh \
   --version v1.0.0
 ```
 
-Flash the resulting `dist/CoreSurface-Leica-Companion-hos3-sdk36-snapdragon-v1.0.0.zip` in **KernelSU-Next** (with `meta-overlayfs`), **Magisk**, or **APatch**, then reboot once.
+Flash the resulting `dist/CoreSurface-Leica-Companion-<profile>-v1.0.0.zip` in **KernelSU-Next** (with `meta-overlayfs`), **Magisk**, or **APatch**, then reboot once.
 
 ---
 
 ## Local Verification
 
 ```sh
-shellcheck -s sh -x module-template/customize.sh module-template/post-fs-data.sh module-template/service.sh module-template/uninstall.sh scripts/build_companion.sh tests/run_tests.sh
+shellcheck -s sh -x module-template/*.sh scripts/*.sh tests/run_tests.sh
+python3 -m py_compile scripts/patch_smali_leica.py
 sh tests/run_tests.sh
 ```

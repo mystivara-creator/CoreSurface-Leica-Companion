@@ -176,5 +176,84 @@ assert_file_contains "$TMP_BASE/zip_list.txt" "post-fs-data.sh" "Built companion
 assert_file_contains "$TMP_BASE/zip_list.txt" "system/product/priv-app/MiuiCamera/MiuiCamera.apk" "Built companion ZIP stages MiuiCamera.apk at target path"
 rm -f "$_zip" "${_zip}.sha256"
 
+printf '=== Test 7: Surgical Smali Self-Patcher (Core/Full Modes, Dry-Run & Safety Guards) ===\n'
+SM_ROOT="$TMP_BASE/smali_test"
+mkdir -p "$SM_ROOT/smali/com/mi/config" "$SM_ROOT/smali_classes2/com/android/camera"
+cat > "$SM_ROOT/smali/com/mi/config/DataItemFeature.smali" <<'EOF'
+.class public Lcom/mi/config/DataItemFeature;
+.super Ljava/lang/Object;
+
+.method public isSupportCvType()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public supportCvType()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public isLeicaFilter()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public isSupportCvLens()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public isSupportCvType(I)Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public abstract isSupportLeicaWatermark()Z
+.end method
+EOF
+cat > "$SM_ROOT/smali_classes2/com/android/camera/IFeature.smali" <<'EOF'
+.class public interface abstract Lcom/android/camera/IFeature;
+.super Ljava/lang/Object;
+
+.method public isSupportCvType()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+EOF
+
+# 7a: Dry-run reports 4 matches in full mode without modifying files
+python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$SM_ROOT" --mode full --dry-run --manifest "$TMP_BASE/dry.json" >/dev/null
+assert_file_contains "$TMP_BASE/dry.json" '"patched_count": 4' "Dry-run detects all 4 safe zero-arg Leica methods (skips interface, abstract & parameterized)"
+assert_file_contains "$SM_ROOT/smali/com/mi/config/DataItemFeature.smali" "const/4 v0, 0x0" "Dry-run leaves smali untouched"
+
+# 7b: Core mode patches only core 3 methods (leaves isSupportCvLens untouched)
+cp "$SM_ROOT/smali/com/mi/config/DataItemFeature.smali" "$TMP_BASE/DataItemFeature.bak"
+python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$SM_ROOT" --mode core --manifest "$TMP_BASE/core.json" >/dev/null
+assert_file_contains "$TMP_BASE/core.json" '"patched_count": 3' "Core mode patches 3 core Leica methods (excludes CvLens)"
+
+# 7c: Full mode patches all 4 methods while preserving interface, abstract, and (I)Z untouched
+cp "$TMP_BASE/DataItemFeature.bak" "$SM_ROOT/smali/com/mi/config/DataItemFeature.smali"
+python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$SM_ROOT" --mode full --manifest "$TMP_BASE/full.json" >/dev/null
+assert_file_contains "$TMP_BASE/full.json" '"patched_count": 4' "Full mode patches all 4 zero-arg Leica methods"
+assert_file_contains "$SM_ROOT/smali/com/mi/config/DataItemFeature.smali" "const/4 v0, 0x1" "Patched methods return const/4 v0, 0x1"
+assert_file_contains "$SM_ROOT/smali/com/mi/config/DataItemFeature.smali" ".method public abstract isSupportLeicaWatermark()Z" "Abstract methods remain strictly untouched"
+assert_file_contains "$SM_ROOT/smali_classes2/com/android/camera/IFeature.smali" "const/4 v0, 0x0" "Interface smali files remain strictly untouched"
+
+# 7d: Fail-closed exit 1 when zero target methods exist
+EMPTY_SM="$TMP_BASE/empty_smali"
+mkdir -p "$EMPTY_SM/smali"
+printf '.class public LFoo;\n.super Ljava/lang/Object;\n' > "$EMPTY_SM/smali/Foo.smali"
+if python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$EMPTY_SM" --mode full >/dev/null 2>&1; then
+  fail "Smali patcher MUST fail-closed (exit 1) when 0 target methods match"
+else
+  pass "Smali patcher fails closed (exit 1) when 0 target methods match"
+fi
+
 printf '\nResults: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
