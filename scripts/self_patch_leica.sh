@@ -16,6 +16,7 @@ PATCH_MODE="full"
 VERSION="v1.0.0"
 VERSION_CODE="100"
 DRY_RUN="0"
+KEEP_RD_TOAST="0"
 
 usage() {
   cat >&2 <<EOF
@@ -26,7 +27,8 @@ Options:
   --from-device        Pull stock /product/priv-app/MiuiCamera/MiuiCamera.apk via su
   --apk <path>         Path to stock MiuiCamera.apk pulled from your device
   --decoded-dir <dir>  Reuse an already apktool-decoded directory (skips apktool d -r)
-  --mode <core|full>   core = Leica Authentic/Vibrant + LUTs | full = + Video Master Filter (default: full)
+  --mode <core|full>   core = Authentic/Vibrant + Shutter Sounds + ThemeCV | full = + Watermarks + Portrait Style + Video Master (default: full)
+  --keep-rd-toast      Keep the re-signed priv-app R&D permission toast (suppressed by default)
   --version <vX.Y.Z>   Companion package version (default: v1.0.0)
   --version-code <N>   Numeric versionCode (default: 100)
   --dry-run            Decode & audit matched Leica methods without building a ZIP
@@ -36,15 +38,16 @@ EOF
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --profile)      PROFILE_NAME=${2:-}; shift 2 ;;
-    --apk)          APK_PATH=${2:-}; shift 2 ;;
-    --decoded-dir)  DECODED_DIR_ARG=${2:-}; shift 2 ;;
-    --from-device)  FROM_DEVICE="1"; shift ;;
-    --mode)         PATCH_MODE=${2:-}; shift 2 ;;
-    --version)      VERSION=${2:-}; shift 2 ;;
-    --version-code) VERSION_CODE=${2:-}; shift 2 ;;
-    --dry-run)      DRY_RUN="1"; shift ;;
-    -h|--help)      usage ;;
+    --profile)       PROFILE_NAME=${2:-}; shift 2 ;;
+    --apk)           APK_PATH=${2:-}; shift 2 ;;
+    --decoded-dir)   DECODED_DIR_ARG=${2:-}; shift 2 ;;
+    --from-device)   FROM_DEVICE="1"; shift ;;
+    --mode)          PATCH_MODE=${2:-}; shift 2 ;;
+    --keep-rd-toast) KEEP_RD_TOAST="1"; shift ;;
+    --version)       VERSION=${2:-}; shift 2 ;;
+    --version-code)  VERSION_CODE=${2:-}; shift 2 ;;
+    --dry-run)       DRY_RUN="1"; shift ;;
+    -h|--help)       usage ;;
     *) printf 'Unknown argument: %s\n' "$1" >&2; usage ;;
   esac
 done
@@ -113,12 +116,20 @@ fi
 
 MANIFEST_JSON="$WORK_DIR/patch_manifest.json"
 if [ "$DRY_RUN" = "1" ]; then
-  python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --dry-run --manifest "$MANIFEST_JSON"
+  if [ "$KEEP_RD_TOAST" = "1" ]; then
+    python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --keep-rd-toast --dry-run --manifest "$MANIFEST_JSON"
+  else
+    python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --dry-run --manifest "$MANIFEST_JSON"
+  fi
   printf -- '- Dry-run completed cleanly (0 files modified, no ZIP built).\n'
   exit 0
 fi
 
-python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --manifest "$MANIFEST_JSON"
+if [ "$KEEP_RD_TOAST" = "1" ]; then
+  python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --keep-rd-toast --manifest "$MANIFEST_JSON"
+else
+  python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$DECODE_DIR" --mode "$PATCH_MODE" --manifest "$MANIFEST_JSON"
+fi
 
 REBUILT_APK="$WORK_DIR/MiuiCamera_rebuilt.apk"
 printf -- '- Rebuilding self-patched MiuiCamera.apk...\n'

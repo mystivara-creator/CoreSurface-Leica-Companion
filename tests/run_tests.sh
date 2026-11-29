@@ -350,5 +350,318 @@ with zipfile.ZipFile(dst, "r") as z, open(dst, "rb") as raw:
 PYEOF
 pass "APK aligner stores lib/arm64-v8a/libmievent.so uncompressed & 16384-byte aligned and resources.arsc 4-byte aligned"
 
+printf '=== Test 10: Patcher v3 (Dynamic resources.arsc R&D Toast Suppressor + Full Semantic Leica Suite) ===\n'
+V3_ROOT="$TMP_BASE/v3_smali"
+mkdir -p \
+  "$V3_ROOT/smali/com/android/camera" \
+  "$V3_ROOT/smali/com/android/camera/data/data" \
+  "$V3_ROOT/smali_classes2/D5" \
+  "$V3_ROOT/smali_classes2/com/android/camera/features/mode/aiwatermark" \
+  "$V3_ROOT/smali_classes2/com/android/camera/fragment/watermark/wmSettingV2/preference" \
+  "$V3_ROOT/smali_classes4/G7" \
+  "$V3_ROOT/smali_classes4/dev"
+
+# Build a real binary resources.arsc containing "权限受限，请联系研发" at 0x7f140af8
+python3 - "$V3_ROOT/resources.arsc" <<'PYEOF'
+import struct, sys
+
+def make_utf8_entry(text: str) -> bytes:
+    b = text.encode("utf-8")
+    return bytes([len(text), len(b)]) + b + b"\x00"
+
+strings = ["placeholder", "\u6743\u9650\u53d7\u9650\uff0c\u8bf7\u8054\u7cfb\u7814\u53d1"]
+raw_pool = bytearray()
+offsets = []
+for s in strings:
+    offsets.append(len(raw_pool))
+    raw_pool.extend(make_utf8_entry(s))
+while len(raw_pool) % 4 != 0:
+    raw_pool.append(0)
+
+# RES_STRING_POOL_TYPE (0x0001)
+sp_hdr_sz = 28
+sp_strings_start = sp_hdr_sz + len(strings) * 4
+sp_sz = sp_strings_start + len(raw_pool)
+sp_chunk = (
+    struct.pack("<HHI", 0x0001, sp_hdr_sz, sp_sz)
+    + struct.pack("<IIIII", len(strings), 0, 1 << 8, sp_strings_start, 0)
+    + struct.pack(f"<{len(offsets)}I", *offsets)
+    + bytes(raw_pool)
+)
+
+# RES_TABLE_TYPE_TYPE (0x0201) with FLAG_SPARSE (0x1) placing entry 0x0af8 -> string idx 1
+# Package 0x7f, Type 0x14, Entry 0x0af8 => 0x7f140af8
+type_hdr_sz = 84  # standard ResTable_type header size
+entries_start = type_hdr_sz + 4  # 1 sparse entry (uint16 idx, uint16 off/4)
+entry_bytes = struct.pack("<HHII", 8, 0, 0, 0)  # ResTable_entry (8B) + placeholder
+# Actually ResTable_entry (8B: size=8, flags=0, key=0) + Res_value (8B: size=8, res0=0, dataType=3, data=1)
+entry_bytes = struct.pack("<HHI", 8, 0, 0) + struct.pack("<HBBI", 8, 0, 3, 1)
+type_sz = entries_start + len(entry_bytes)
+type_chunk = (
+    struct.pack("<HHI", 0x0201, type_hdr_sz, type_sz)
+    + struct.pack("<BBHII", 0x14, 0x01, 0, 1, entries_start)
+    + b"\x00" * (type_hdr_sz - 20)
+    + struct.pack("<HH", 0x0AF8, 0)
+    + entry_bytes
+)
+
+# RES_TABLE_PACKAGE_TYPE (0x0200)
+pkg_hdr_sz = 288
+pkg_sz = pkg_hdr_sz + len(type_chunk)
+pkg_chunk = (
+    struct.pack("<HHI", 0x0200, pkg_hdr_sz, pkg_sz)
+    + struct.pack("<I", 0x7F)
+    + b"\x00" * (pkg_hdr_sz - 12)
+    + type_chunk
+)
+
+# RES_TABLE_TYPE (0x0002)
+tbl_hdr_sz = 12
+tbl_sz = tbl_hdr_sz + len(sp_chunk) + len(pkg_chunk)
+arsc = struct.pack("<HHII", 0x0002, tbl_hdr_sz, tbl_sz, 1) + sp_chunk + pkg_chunk
+with open(sys.argv[1], "wb") as fh:
+    fh.write(arsc)
+PYEOF
+
+cat > "$V3_ROOT/smali/com/android/camera/ActivityBase\$c.smali" <<'EOF'
+.class public final Lcom/android/camera/ActivityBase$c;
+.super Landroid/os/Handler;
+
+.method public final handleMessage(Landroid/os/Message;)V
+    .locals 2
+    :pswitch_1
+    const p1, 0x7f140af8
+
+    invoke-static {p0, p1, v0}, LA/g4;->c(Landroid/content/Context;IZ)V
+
+    goto/16 :goto_1
+    :goto_1
+    return-void
+.end method
+EOF
+
+cat > "$V3_ROOT/smali/com/android/camera/data/data/h.smali" <<'EOF'
+.class public Lcom/android/camera/data/data/h;
+.super Ljava/lang/Object;
+
+.method public static o()Z
+    .locals 1
+    .annotation build Lcom/android/camera/jacoco/JacocoIgnore;
+        ignore = false
+        key = "isSupportCvType"
+        type = 0x0
+    .end annotation
+    sget-object v0, LG7/b$b;->a:LG7/b;
+    iget-object v0, v0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {v0}, Ldev/ObfCommon;->Q3()Z
+    move-result v0
+    return v0
+.end method
+
+.method public static themeCheck()Z
+    .locals 1
+    .annotation build Lcom/android/camera/jacoco/JacocoIgnore;
+        ignore = false
+        key = "!isSupportThemeCV"
+        type = 0x0
+    .end annotation
+    sget-object v0, LG7/b$b;->a:LG7/b;
+    invoke-virtual {v0}, LG7/b;->D0()Z
+    move-result v0
+    return v0
+.end method
+
+.method public static portraitSlide()Z
+    .locals 1
+    .annotation build Lcom/android/camera/jacoco/JacocoIgnore;
+        ignore = false
+        key = "isPortraitStyleSlideNeeded"
+        type = 0x0
+    .end annotation
+    sget-object v0, LG7/b$b;->a:LG7/b;
+    iget-object v0, v0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {v0}, Ldev/ObfCommon;->a3()Z
+    move-result v0
+    return v0
+.end method
+EOF
+
+cat > "$V3_ROOT/smali_classes4/G7/b.smali" <<'EOF'
+.class public final LG7/b;
+.super Ljava/lang/Object;
+.field public final e:Ldev/ObfCommon;
+
+.method public final D0()Z
+    .locals 1
+    iget-object v0, p0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {v0}, Ldev/ObfCommon;->V4()Z
+    move-result v0
+    return v0
+.end method
+
+.method public final s1()Z
+    .locals 1
+    iget-object p0, p0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {p0}, Ldev/ObfCommon;->v2()Z
+    move-result p0
+    if-eqz p0, :cond_0
+    const-string v0, "NoMadrid"
+    invoke-virtual {v0, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result p0
+    if-nez p0, :cond_0
+    const/4 p0, 0x1
+    return p0
+    :cond_0
+    const/4 p0, 0x0
+    return p0
+.end method
+
+.method public static H()Z
+    .locals 2
+    sget-object v0, Lt6/b;->s:Ljava/lang/String;
+    const-string v1, "LCC"
+    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    return v0
+.end method
+
+.method public final u1()Z
+    .locals 0
+    iget-object p0, p0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {p0}, Ldev/ObfCommon;->K7()Z
+    move-result p0
+    return p0
+.end method
+
+.method public final j1()Z
+    .locals 0
+    iget-object p0, p0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {p0}, Ldev/ObfCommon;->X6()Z
+    move-result p0
+    return p0
+.end method
+EOF
+
+cat > "$V3_ROOT/smali_classes4/dev/ObfCommon.smali" <<'EOF'
+.class public Ldev/ObfCommon;
+.super Ljava/lang/Object;
+
+.method public Q3()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public V4()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public v2()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public a3()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public K7()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public X6()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public h6()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public n()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+EOF
+
+cat > "$V3_ROOT/smali_classes4/dev/ObfKunzite.smali" <<'EOF'
+.class public Ldev/ObfKunzite;
+.super Ldev/ObfCommon;
+
+.method public Q3()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+.method public X6()Z
+    .locals 1
+    const/4 v0, 0x0
+    return v0
+.end method
+EOF
+
+cat > "$V3_ROOT/smali_classes2/D5/c.smali" <<'EOF'
+.class public final LD5/c;
+.super Ljava/lang/Object;
+.method public static c()V
+    .locals 2
+    const-string v0, "ExternalWatermarkProcess"
+    sget-object v1, LG7/b$b;->a:LG7/b;
+    invoke-virtual {v1}, LG7/b;->u1()Z
+    return-void
+.end method
+EOF
+
+cat > "$V3_ROOT/smali_classes2/com/android/camera/features/mode/aiwatermark/AIWaterModuleEntry.smali" <<'EOF'
+.class public Lcom/android/camera/features/mode/aiwatermark/AIWaterModuleEntry;
+.super Ljava/lang/Object;
+.method public support()Z
+    .locals 1
+    sget-object v0, LG7/b$b;->a:LG7/b;
+    invoke-virtual {v0}, LG7/b;->j1()Z
+    move-result v0
+    return v0
+.end method
+EOF
+
+cat > "$V3_ROOT/smali_classes2/com/android/camera/fragment/watermark/wmSettingV2/preference/WmReminderPreference.smali" <<'EOF'
+.class public Lcom/android/camera/fragment/watermark/wmSettingV2/preference/WmReminderPreference;
+.super Ljava/lang/Object;
+.method public check()Z
+    .locals 1
+    sget-object v0, LG7/b$b;->a:LG7/b;
+    iget-object v0, v0, LG7/b;->e:Ldev/ObfCommon;
+    invoke-virtual {v0}, Ldev/ObfCommon;->h6()Z
+    invoke-virtual {v0}, Ldev/ObfCommon;->n()Z
+    move-result v0
+    return v0
+.end method
+EOF
+
+# 10a: Dry-run with --keep-rd-toast leaves toast count 0
+python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$V3_ROOT" --mode core --keep-rd-toast --dry-run --manifest "$TMP_BASE/v3_keep.json" >/dev/null
+assert_file_contains "$TMP_BASE/v3_keep.json" '"toasts_suppressed_count": 0' "--keep-rd-toast preserves R&D toast untouched"
+assert_file_contains "$TMP_BASE/v3_keep.json" '"key": "isSupportLeicaMaster(NoMadrid)"' "Core mode discovers NoMadrid master Leica gate"
+assert_file_not_contains "$TMP_BASE/v3_keep.json" '"key": "isSupportLeicaCoEngineered(LCC)"' "Core mode excludes full-only LCC watermark gate"
+
+# 10b: Full mode patches all 12 methods + suppresses 0x7f140af8 R&D toast cleanly
+python3 "$REPO_ROOT/scripts/patch_smali_leica.py" "$V3_ROOT" --mode full --manifest "$TMP_BASE/v3_full.json" >/dev/null
+assert_file_contains "$TMP_BASE/v3_full.json" '"0x7f140af8"' "Pure-Python resources.arsc parser resolves 0x7f140af8 R&D toast ID"
+assert_file_contains "$TMP_BASE/v3_full.json" '"toasts_suppressed_count": 1' "Full mode suppresses R&D permission toast call"
+assert_file_contains "$V3_ROOT/smali/com/android/camera/ActivityBase\$c.smali" "    nop" "Toast invoke-static replaced cleanly with nop"
+assert_file_not_contains "$V3_ROOT/smali/com/android/camera/ActivityBase\$c.smali" "LA/g4;->c" "Original R&D toast call removed from ActivityBase\$c"
+assert_file_contains "$TMP_BASE/v3_full.json" '"key": "!isSupportThemeCV (via LG7/b;->D0()Z)"' "1-hop wrapper unwrapping resolves !isSupportThemeCV -> V4()Z"
+assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportLeicaMaster(NoMadrid->Common)"' "NoMadrid anchor resolves Common->v2()Z"
+assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportLeicaCoEngineered(LCC)"' "LCC anchor resolves DataItemFeature->H()Z"
+assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportExternalLeicaWatermark"' "ExternalWatermarkProcess anchor resolves Common->K7()Z"
+assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportAIWatermark"' "AIWaterModuleEntry anchor resolves Common->X6()Z"
+assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isSupportWmSettingV2"' "WmReminderPreference anchor resolves Common->h6()Z & n()Z"
+assert_file_contains "$TMP_BASE/v3_full.json" '"key": "isPortraitStyleSlideNeeded"' "Dynamic @JacocoIgnore resolves isPortraitStyleSlideNeeded -> a3()Z"
+assert_file_contains "$TMP_BASE/v3_full.json" '"patched_count": 12' "Full mode patches 8 Common + 2 Kunzite subclass + 2 DataItemFeature wrapper methods = 12"
+
 printf '\nResults: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

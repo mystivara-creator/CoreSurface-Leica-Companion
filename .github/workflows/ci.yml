@@ -28,8 +28,8 @@ jobs:
             scripts/self_patch_leica.sh \
             tests/run_tests.sh
 
-      - name: Validate Python smali self-patcher syntax
-        run: python3 -m py_compile scripts/patch_smali_leica.py
+      - name: Validate Python smali self-patcher & APK aligner syntax
+        run: python3 -m py_compile scripts/patch_smali_leica.py scripts/align_apk.py
 
       - name: Run host unit tests
         run: sh tests/run_tests.sh
